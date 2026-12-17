@@ -15,14 +15,14 @@ import streamlit as st
 warnings.filterwarnings("ignore")
 
 st.set_page_config(
-    page_title="Simulador de Forecasting — Helados Artika",
+    page_title="Simulador Didáctico de Forecasting — Helados Artika",
     layout="wide",
 )
 st.title("🍦 Simulador Didáctico de Forecasting — Helados Artika (2026–2027)")
 st.markdown(
     """
-Explora cómo funcionan los modelos estadísticos, un *baseline* (**Naive Estacional**) y **Machine Learning (XGBoost)** sobre una serie con **tendencia creciente** y **estacionalidad clara (verano vs. invierno)**.
-Entrena con **2020–2024**, valida qué tan bien aciertan en **2025** y proyecta **2026–2027** eligiendo el modelo de menor error.
+Analiza el desempeño de distintos modelos sobre una serie con **tendencia creciente** y **estacionalidad clara (verano vs. invierno)**.
+Entrena con **2020–2024**, evalúa los errores en **2025** (comparando siempre contra el *baseline* **Naive Estacional**) y decide qué modelo usar para proyectar **2026–2027**.
 """
 )
 
@@ -114,7 +114,6 @@ def ejecutar_modelo_cacheado(
     z_bi = norm.ppf(1 - alpha_ic / 2)
 
     if nombre_modelo == "Naive Estacional":
-        # Toma el valor del mismo mes del año anterior (ciclo de 12 meses)
         valores_base = serie.values
         preds = [float(valores_base[-12 + (i % 12)]) for i in range(steps)]
         pred_s = pd.Series(preds, index=fechas_fut)
@@ -167,9 +166,6 @@ def ejecutar_modelo_cacheado(
         df_hist = pd.DataFrame({"y": serie.values}, index=serie.index)
         df_feat = _crear_features_xgb(df_hist).dropna()
         feature_cols = ["mes", "anio", "lag_1", "lag_2", "lag_3", "lag_12"]
-        X_train = df_feat[feature_cols]
-        y_train = df_feat["y"]
-
         mod = XGBRegressor(
             n_estimators=150,
             learning_rate=0.08,
@@ -177,12 +173,11 @@ def ejecutar_modelo_cacheado(
             subsample=0.9,
             random_state=42,
         )
-        mod.fit(X_train, y_train)
+        mod.fit(df_feat[feature_cols], df_feat["y"])
 
-        resid = y_train - mod.predict(X_train)
+        resid = y_train = df_feat["y"] - mod.predict(df_feat[feature_cols])
         std = float(np.std(resid, ddof=1)) if len(resid) > 1 else 0.0
 
-        # Pronóstico recursivo paso a paso
         hist_vals = list(serie.values.astype(float))
         preds = []
         for f in fechas_fut:
@@ -252,12 +247,18 @@ if archivo:
     st.plotly_chart(fig_hist, width="stretch")
 
     # 3. Evaluación de Modelos en 2025
-    st.subheader("3️⃣ Prueba de Precisión: ¿Qué modelo predice mejor el año 2025?")
-    modelos = (
-        ["Naive Estacional", "ARIMA", "Holt-Winters", "SARIMA"]
-        + (["Prophet"] if PROPHET_AVAILABLE else [])
-        + (["XGBoost"] if XGBOOST_AVAILABLE else [])
+    st.subheader("3️⃣ Evaluación de Errores en 2025: ¿Qué modelo eligen para el negocio?")
+    st.caption(
+        "Revisen MAE, RMSE, MAPE y Sesgo en 2025. Comparen cada modelo contra Naive Estacional "
+        "y elijan conscientemente qué modelo usar en la siguiente sección."
     )
+
+    modelos_disponibles = []
+    if XGBOOST_AVAILABLE:
+        modelos_disponibles.append("XGBoost")
+    modelos_disponibles.extend(["ARIMA", "Naive Estacional", "Holt-Winters", "SARIMA"])
+    if PROPHET_AVAILABLE:
+        modelos_disponibles.append("Prophet")
 
     confianza = st.slider("Nivel de Confianza del Intervalo (%):", 90, 99, 95)
     alpha_ic = 1 - confianza / 100.0
@@ -267,7 +268,7 @@ if archivo:
 
     tabla_comp = []
     preds_2025 = {}
-    for m in modelos:
+    for m in modelos_disponibles:
         p, li, ls = correr_modelo(train, len(test), m, alpha_ic)
         p = pd.Series(np.asarray(p), index=test.index)
         li = pd.Series(np.asarray(li), index=test.index)
@@ -277,22 +278,13 @@ if archivo:
         tabla_comp.append(met)
         preds_2025[m] = (p, li, ls)
 
-    df_comp = pd.DataFrame(tabla_comp).set_index("Modelo").sort_values("RMSE (Cajas)")
-    mejor_modelo = df_comp.index[0]
-
-    st.markdown(
-        f"**Tabla Comparativa de Errores en 2025 (ordenada por menor RMSE — Ganador: `{mejor_modelo}`):**"
-    )
-    st.dataframe(
-        df_comp.style.highlight_min(
-            subset=["MAE (Cajas)", "RMSE (Cajas)", "MAPE (%)"], color="#FFFFFF"
-        ),
-        width="stretch",
-    )
+    # Se mantiene el orden de presentación sin ordenar por error ni destacar el mínimo
+    df_comp = pd.DataFrame(tabla_comp).set_index("Modelo")
+    st.dataframe(df_comp, width="stretch")
 
     modelo_elegido = st.selectbox(
-        "Elige un modelo para inspeccionar y proyectar 2026–2027:",
-        options=list(df_comp.index),
+        "Selecciona el modelo que tu equipo decide utilizar para proyectar 2026–2027:",
+        options=modelos_disponibles,
         index=0,
     )
 
