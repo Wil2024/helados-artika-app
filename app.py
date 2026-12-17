@@ -18,7 +18,7 @@ st.set_page_config(
     page_title="Simulador de Forecasting — Helados Artika",
     layout="wide",
 )
-st.title("🍦 Simulador Didáctico de Forecasting — Helados Artika (2026–2027)")
+st.title("🍦 Simulador de Forecasting — Helados Artika (2026–2027)")
 st.markdown(
     """
 Analiza el desempeño de distintos modelos sobre una serie con **tendencia creciente** y **estacionalidad clara (verano vs. invierno)**.
