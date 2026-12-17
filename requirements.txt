@@ -1,9 +1,11 @@
+
 streamlit
 pandas
 numpy
-plotly
-statsmodels
-prophet
-scikit-learn
 openpyxl
-xlsxwriter
+matplotlib
+plotly
+scikit-learn
+statsmodels
+xgboost
+prophet
