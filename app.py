@@ -15,14 +15,14 @@ import streamlit as st
 warnings.filterwarnings("ignore")
 
 st.set_page_config(
-    page_title="Simulador de Forecasting — Helados Artika",
+    page_title="Simulador Didáctico de Forecasting — Helados Artika",
     layout="wide",
 )
 st.title("🍦 Simulador Didáctico de Forecasting — Helados Artika (2026–2027)")
 st.markdown(
     """
-Explora cómo funcionan los modelos de pronóstico sobre una serie con **tendencia creciente** y **estacionalidad clara (verano vs. invierno)**.
-Entrena con **2020–2024**, valida qué tan bien aciertan los modelos en **2025** y proyecta **2026–2027**.
+Explora cómo funcionan los modelos estadísticos, un *baseline* (**Naive Estacional**) y **Machine Learning (XGBoost)** sobre una serie con **tendencia creciente** y **estacionalidad clara (verano vs. invierno)**.
+Entrena con **2020–2024**, valida qué tan bien aciertan en **2025** y proyecta **2026–2027** eligiendo el modelo de menor error.
 """
 )
 
@@ -31,6 +31,12 @@ try:
     PROPHET_AVAILABLE = True
 except ImportError:
     PROPHET_AVAILABLE = False
+
+try:
+    from xgboost import XGBRegressor
+    XGBOOST_AVAILABLE = True
+except ImportError:
+    XGBOOST_AVAILABLE = False
 
 # Parámetros del negocio en barra lateral
 st.sidebar.header("⚙️ Parámetros del Negocio")
@@ -50,9 +56,10 @@ NIVEL_SERVICIO = st.sidebar.selectbox(
 )
 
 if not PROPHET_AVAILABLE:
-    st.sidebar.info(
-        "Nota: `Prophet` no está instalado en este entorno. "
-        "Los modelos `ARIMA`, `Holt-Winters` y `SARIMA` están activos."
+    st.sidebar.info("Nota: `Prophet` no está instalado en este entorno.")
+if not XGBOOST_AVAILABLE:
+    st.sidebar.warning(
+        "Nota: `XGBoost` no está instalado. Agrégalo en `requirements.txt` como `xgboost>=2.0.0`."
     )
 
 
@@ -69,6 +76,17 @@ def calcular_metricas(real: pd.Series, pred: pd.Series) -> dict:
         "MAPE (%)": round(float(mape), 2),
         "Sesgo (Cajas)": round(float(sesgo), 1),
     }
+
+
+def _crear_features_xgb(df_ts: pd.DataFrame) -> pd.DataFrame:
+    df_feat = df_ts.copy()
+    df_feat["mes"] = df_feat.index.month
+    df_feat["anio"] = df_feat.index.year
+    df_feat["lag_1"] = df_feat["y"].shift(1)
+    df_feat["lag_2"] = df_feat["y"].shift(2)
+    df_feat["lag_3"] = df_feat["y"].shift(3)
+    df_feat["lag_12"] = df_feat["y"].shift(12)
+    return df_feat
 
 
 @st.cache_data(show_spinner=False)
@@ -90,7 +108,20 @@ def ejecutar_modelo_cacheado(
 ):
     serie = pd.Series(list(serie_tuple), index=pd.DatetimeIndex(list(index_tuple)))
     serie = serie.asfreq("MS")
+    fechas_fut = pd.date_range(
+        start=serie.index[-1] + pd.offsets.MonthBegin(1), periods=steps, freq="MS"
+    )
     z_bi = norm.ppf(1 - alpha_ic / 2)
+
+    if nombre_modelo == "Naive Estacional":
+        # Toma el valor del mismo mes del año anterior (ciclo de 12 meses)
+        valores_base = serie.values
+        preds = [float(valores_base[-12 + (i % 12)]) for i in range(steps)]
+        pred_s = pd.Series(preds, index=fechas_fut)
+        resid = (serie - serie.shift(12)).dropna()
+        std = float(np.std(resid, ddof=1)) if len(resid) > 1 else 0.0
+        k = np.sqrt(np.ceil(np.arange(1, steps + 1) / 12.0))
+        return pred_s, pred_s - z_bi * std * k, pred_s + z_bi * std * k
 
     if nombre_modelo == "Holt-Winters":
         mod = ExponentialSmoothing(
@@ -129,11 +160,51 @@ def ejecutar_modelo_cacheado(
             interval_width=1 - alpha_ic,
         )
         mod.fit(df_p)
-        fechas_fut = pd.date_range(
-            start=serie.index[-1] + pd.offsets.MonthBegin(1), periods=steps, freq="MS"
-        )
         fc = mod.predict(pd.DataFrame({"ds": fechas_fut})).set_index("ds")
         return fc["yhat"], fc["yhat_lower"], fc["yhat_upper"]
+
+    if nombre_modelo == "XGBoost" and XGBOOST_AVAILABLE:
+        df_hist = pd.DataFrame({"y": serie.values}, index=serie.index)
+        df_feat = _crear_features_xgb(df_hist).dropna()
+        feature_cols = ["mes", "anio", "lag_1", "lag_2", "lag_3", "lag_12"]
+        X_train = df_feat[feature_cols]
+        y_train = df_feat["y"]
+
+        mod = XGBRegressor(
+            n_estimators=150,
+            learning_rate=0.08,
+            max_depth=3,
+            subsample=0.9,
+            random_state=42,
+        )
+        mod.fit(X_train, y_train)
+
+        resid = y_train - mod.predict(X_train)
+        std = float(np.std(resid, ddof=1)) if len(resid) > 1 else 0.0
+
+        # Pronóstico recursivo paso a paso
+        hist_vals = list(serie.values.astype(float))
+        preds = []
+        for f in fechas_fut:
+            fila = pd.DataFrame(
+                [
+                    {
+                        "mes": f.month,
+                        "anio": f.year,
+                        "lag_1": hist_vals[-1],
+                        "lag_2": hist_vals[-2],
+                        "lag_3": hist_vals[-3],
+                        "lag_12": hist_vals[-12],
+                    }
+                ]
+            )
+            yhat = float(mod.predict(fila[feature_cols])[0])
+            preds.append(yhat)
+            hist_vals.append(yhat)
+
+        pred_s = pd.Series(preds, index=fechas_fut)
+        h = np.sqrt(np.arange(1, steps + 1))
+        return pred_s, pred_s - z_bi * std * h, pred_s + z_bi * std * h
 
     raise ValueError(f"Modelo no disponible: {nombre_modelo}")
 
@@ -182,14 +253,13 @@ if archivo:
 
     # 3. Evaluación de Modelos en 2025
     st.subheader("3️⃣ Prueba de Precisión: ¿Qué modelo predice mejor el año 2025?")
-    modelos = ["ARIMA", "Holt-Winters", "SARIMA"] + (
-        ["Prophet"] if PROPHET_AVAILABLE else []
+    modelos = (
+        ["Naive Estacional", "ARIMA", "Holt-Winters", "SARIMA"]
+        + (["Prophet"] if PROPHET_AVAILABLE else [])
+        + (["XGBoost"] if XGBOOST_AVAILABLE else [])
     )
-    col1, col2 = st.columns(2)
-    with col1:
-        modelo_elegido = st.selectbox("Elige un modelo para inspeccionar:", modelos, index=2)
-    with col2:
-        confianza = st.slider("Nivel de Confianza del Intervalo (%):", 90, 99, 95)
+
+    confianza = st.slider("Nivel de Confianza del Intervalo (%):", 90, 99, 95)
     alpha_ic = 1 - confianza / 100.0
 
     train = serie_mensual.loc["2020-01-01":"2024-12-01"]
@@ -207,15 +277,23 @@ if archivo:
         tabla_comp.append(met)
         preds_2025[m] = (p, li, ls)
 
-    df_comp = pd.DataFrame(tabla_comp).set_index("Modelo")
+    df_comp = pd.DataFrame(tabla_comp).set_index("Modelo").sort_values("RMSE (Cajas)")
+    mejor_modelo = df_comp.index[0]
+
     st.markdown(
-        "**Tabla Comparativa de Errores en 2025:**"
+        f"**Tabla Comparativa de Errores en 2025 (ordenada por menor RMSE — Ganador: `{mejor_modelo}`):**"
     )
     st.dataframe(
         df_comp.style.highlight_min(
-            subset=["MAE (Cajas)", "RMSE (Cajas)", "MAPE (%)"], color="#FFFFFF"
+            subset=["MAE (Cajas)", "RMSE (Cajas)", "MAPE (%)"], color="#DCFCE7"
         ),
         width="stretch",
+    )
+
+    modelo_elegido = st.selectbox(
+        "Elige un modelo para inspeccionar y proyectar 2026–2027:",
+        options=list(df_comp.index),
+        index=0,
     )
 
     p_sel, li_sel, ls_sel = preds_2025[modelo_elegido]
@@ -325,6 +403,6 @@ if archivo:
     st.download_button(
         label=f"⬇️ Descargar Resultados ({modelo_elegido} - {sede_sel}).xlsx",
         data=buffer,
-        file_name=f"pronostico_helados_{modelo_elegido}_{sede_sel.replace(' ', '_')}.xlsx",
+        file_name=f"pronostico_helados_{modelo_elegido.replace(' ', '_')}_{sede_sel.replace(' ', '_')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
