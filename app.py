@@ -213,7 +213,7 @@ if archivo:
     )
     st.dataframe(
         df_comp.style.highlight_min(
-            subset=["MAE (Cajas)", "RMSE (Cajas)", "MAPE (%)"]
+            subset=["MAE (Cajas)", "RMSE (Cajas)", "MAPE (%)"], color="#FFFFFF"
         ),
         width="stretch",
     )
