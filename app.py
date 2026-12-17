@@ -15,7 +15,7 @@ import streamlit as st
 warnings.filterwarnings("ignore")
 
 st.set_page_config(
-    page_title="Simulador Didáctico de Forecasting — Helados Artika",
+    page_title="Simulador de Forecasting — Helados Artika",
     layout="wide",
 )
 st.title("🍦 Simulador Didáctico de Forecasting — Helados Artika (2026–2027)")
